@@ -753,6 +753,103 @@ test("freeze reports signal termination as failure even with zero exit code", fu
   vim.fn.executable = original_executable
 end)
 
+for _, scenario in ipairs({
+  { name = "success", code = 0, stdout = "rendered", success = true },
+  { name = "stdout fallback", code = 2, stdout = "invalid input", message = "invalid input" },
+  { name = "read error", code = 0, read_error = "EIO", message = "freeze failed" },
+}) do
+  test("freeze waits for both EOFs and exit: " .. scenario.name, function()
+    local original_uv = vim.uv
+    local original_notify = vim.notify
+    local original_executable = vim.fn.executable
+    local notifications = {}
+    local pipes = {}
+    local exit_callback
+    local process_closed = 0
+    local tmp = vim.fn.tempname()
+    vim.fn.mkdir(tmp, "p")
+
+    vim.notify = function(msg, level)
+      table.insert(notifications, { msg = msg, level = level })
+    end
+    vim.fn.executable = function(bin)
+      return bin == "freeze" and 1 or 0
+    end
+    vim.uv = {
+      new_pipe = function()
+        local pipe = stub_pipe()
+        pipe.closed = 0
+        pipe.stopped = 0
+        pipe.close = function()
+          pipe.closed = pipe.closed + 1
+        end
+        pipe.read_stop = function()
+          pipe.stopped = pipe.stopped + 1
+        end
+        table.insert(pipes, pipe)
+        return pipe
+      end,
+      spawn = function(_, _, cb)
+        exit_callback = cb
+        return {
+          close = function()
+            process_closed = process_closed + 1
+          end,
+        }
+      end,
+      read_start = function(pipe, cb)
+        pipe.on_read = cb
+      end,
+    }
+
+    local ok, err = pcall(function()
+      local freeze = reset_module()
+      local buf = vim.api.nvim_create_buf(false, true)
+      vim.api.nvim_set_current_buf(buf)
+      vim.api.nvim_buf_set_name(buf, tmp .. "/source.lua")
+      vim.bo[buf].modified = false
+      freeze.setup({ output = tmp })
+      freeze.freeze(1, 1)
+      assert_eq(#pipes, 2)
+      if scenario.stdout then
+        pipes[1].on_read(nil, scenario.stdout)
+      end
+      pipes[1].on_read(nil, nil)
+      vim.wait(10)
+      assert_eq(#notifications, 0, "one EOF must not finalize")
+      assert_eq(process_closed, 0, "process is still running")
+      pipes[2].on_read(scenario.read_error, nil)
+      vim.wait(10)
+      assert_eq(process_closed, 0, "both EOFs must still wait for exit")
+      assert_eq(#notifications, scenario.read_error and 1 or 0)
+      exit_callback(scenario.code, 0)
+      vim.wait(20)
+      assert_eq(#notifications, scenario.read_error and 2 or 1)
+      local result = notifications[#notifications]
+      assert_eq(result.level, scenario.success and vim.log.levels.INFO or vim.log.levels.ERROR)
+      assert_truthy(result.msg:find(scenario.message or "Frozen:", 1, true))
+      if scenario.read_error then
+        assert_eq(notifications[1].msg, "EIO", "read error should be reported")
+      end
+      assert_eq(process_closed, 1)
+      for _, pipe in ipairs(pipes) do
+        assert_eq(pipe.closed, 1, "pipe must close exactly once")
+        assert_eq(pipe.stopped, 1, "reading must stop at EOF")
+      end
+      -- A repeated exit event must not repeat notification or cleanup.
+      exit_callback(scenario.code, 0)
+      vim.wait(10)
+      assert_eq(#notifications, scenario.read_error and 2 or 1)
+      assert_eq(process_closed, 1)
+      vim.api.nvim_buf_delete(buf, { force = true })
+    end)
+    vim.uv = original_uv
+    vim.notify = original_notify
+    vim.fn.executable = original_executable
+    assert_truthy(ok, tostring(err))
+  end)
+end
+
 for _, case in ipairs(results) do
   local ok, err = pcall(case.fn)
   if not ok then
