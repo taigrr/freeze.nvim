@@ -239,6 +239,8 @@ function M.freeze(start_line, end_line)
   end
 
   local language = vim.api.nvim_get_option_value("filetype", { buf = 0 })
+  -- Keep async completion tied to this request, even if setup runs again.
+  local clipboard = config.clipboard
   local out_path = get_output_path()
   if vim.fn.executable("freeze") ~= 1 then
     vim.notify(
@@ -307,7 +309,7 @@ function M.freeze(start_line, end_line)
 
     if state.code == 0 and state.signal == 0 and not state.read_error then
       vim.notify("Frozen: " .. out_path .. " 🍦", vim.log.levels.INFO, { title = "Freeze" })
-      if config.clipboard then
+      if clipboard then
         copy_to_clipboard(out_path)
       end
     else
