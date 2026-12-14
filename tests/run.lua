@@ -753,6 +753,69 @@ test("freeze reports signal termination as failure even with zero exit code", fu
   vim.fn.executable = original_executable
 end)
 
+for _, clipboard in ipairs({ false, true }) do
+  test("freeze retains request clipboard setting " .. tostring(clipboard), function()
+    local original_uv = vim.uv
+    local original_notify = vim.notify
+    local original_has = vim.fn.has
+    local original_executable = vim.fn.executable
+    local exit_callback
+    local spawn_calls = {}
+    local tmp = vim.fn.tempname()
+    vim.fn.mkdir(tmp, "p")
+    vim.notify = function() end
+    vim.fn.executable = function(bin)
+      if bin == "freeze" then
+        return 1
+      end
+      return original_executable(bin)
+    end
+    vim.fn.has = function(feature)
+      if feature == "mac" then
+        return 1
+      end
+      return original_has(feature)
+    end
+    vim.uv = {
+      new_pipe = stub_pipe,
+      read_start = function(_, cb)
+        cb(nil, nil)
+      end,
+      spawn = function(cmd, _, cb)
+        table.insert(spawn_calls, cmd)
+        if cmd == "freeze" then
+          exit_callback = cb
+        else
+          cb(0, 0)
+        end
+        return { close = function() end }
+      end,
+    }
+
+    local ok, err = pcall(function()
+      local freeze = reset_module()
+      local buf = vim.api.nvim_create_buf(false, true)
+      vim.api.nvim_set_current_buf(buf)
+      vim.api.nvim_buf_set_name(buf, tmp .. "/source.lua")
+      vim.bo[buf].modified = false
+      freeze.setup({ output = tmp, clipboard = clipboard })
+      freeze.freeze(1, 1)
+      freeze.setup({ output = tmp, clipboard = not clipboard })
+      exit_callback(0, 0)
+      vim.wait(50)
+      assert_eq(#spawn_calls, clipboard and 2 or 1, "clipboard must use request-time config")
+      if clipboard then
+        assert_eq(spawn_calls[2], "osascript")
+      end
+    end)
+    vim.uv = original_uv
+    vim.notify = original_notify
+    vim.fn.has = original_has
+    vim.fn.executable = original_executable
+    assert_truthy(ok, tostring(err))
+  end)
+end
+
 for _, case in ipairs(results) do
   local ok, err = pcall(case.fn)
   if not ok then
