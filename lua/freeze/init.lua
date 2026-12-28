@@ -34,6 +34,7 @@ local function is_valid_filename(filename)
     and filename ~= "."
     and filename ~= ".."
     and not filename:find("[/\\]")
+    and not filename:find("\0", 1, true)
 end
 
 --- Normalize user config after merging with defaults
